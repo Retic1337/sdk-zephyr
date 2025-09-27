@@ -15,22 +15,21 @@
 BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DEFAULT_RADIO_NODE),
 	     "No default LoRa radio specified in DT");
 #define MAX_DATA_LEN 10
-#include <zephyr/logging/log.h>
-LOG_MODULE_REGISTER(lora_send);
+#include <zephyr/sys/printk.h>
 char data[MAX_DATA_LEN] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd'};
 
 int main(void)
 {
-	LOG_ERR("1");
+	printk("1\n");
 	const struct device *const lora_dev = DEVICE_DT_GET(DEFAULT_RADIO_NODE);
 	struct lora_modem_config config;
 	int ret;
-	LOG_ERR("2");
+	printk("2\n");
 	if (!device_is_ready(lora_dev)) {
-		LOG_ERR("%s Device not ready", lora_dev->name);
+	printk("%s Device not ready\n", lora_dev->name);
 		return 0;
 	}
-	LOG_ERR("3");
+	printk("3\n");
 	config.frequency = 915000000;
 	config.bandwidth = BW_125_KHZ;
 	config.datarate = SF_10;
@@ -40,24 +39,24 @@ int main(void)
 	config.public_network = true;
 	config.tx_power = 22;
 	config.tx = true;
-	LOG_ERR("4");
+	printk("4\n");
 	ret = lora_config(lora_dev, &config);
 	if (ret < 0) {
-		LOG_ERR("LoRa config failed");
+		printk("LoRa config failed\n");
 		return 0;
 	}
-	LOG_ERR("5");
+	printk("5\n");
 	/* Use async send with a pollable signal so we can detect completion */
 	struct k_poll_signal async_sig;
 	k_poll_signal_init(&async_sig);
 
 	while (1) {
-		LOG_DBG("starting async send");
+	printk("starting async send\n");
 
 		k_poll_signal_reset(&async_sig);
 		ret = lora_send_async(lora_dev, data, MAX_DATA_LEN, &async_sig);
 		if (ret < 0) {
-			LOG_ERR("lora_send_async failed: %d", ret);
+			printk("lora_send_async failed: %d\n", ret);
 			return 0;
 		}
 
@@ -67,14 +66,14 @@ int main(void)
 														  &async_sig);
 		int rc = k_poll(&ev, 1, K_MSEC(5000));
 		if (rc != 0) {
-			LOG_ERR("k_poll failed: %d", rc);
+			printk("k_poll failed: %d\n", rc);
 		} else {
 			int signaled, result;
 			k_poll_signal_check(&async_sig, &signaled, &result);
 			if (signaled > 0 && result == 0) {
-				LOG_INF("Async send completed OK");
+				printk("Async send completed OK\n");
 			} else {
-				LOG_ERR("Async send failed/completed with code %d (signaled=%d)", result, signaled);
+				printk("Async send failed/completed with code %d (signaled=%d)\n", result, signaled);
 			}
 		}
 
