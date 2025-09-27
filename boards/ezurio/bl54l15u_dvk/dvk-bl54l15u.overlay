@@ -1,0 +1,49 @@
+/*
+ * DTS overlay for the Ezurio DVK-BL54L15U with the GNSS 14 Click board.
+ * Assuming the GNSS 14 is connected to the mikroBUS socket that uses UART0.
+ */
+
+/ {
+    /* Define a new device node for the GNSS 14 module */
+    gnss_14: gnss_14 {
+        compatible = "mikroe,gnss-14"; // Custom compatible string
+        status = "okay";
+
+        // Route the GNSS module to the UART peripheral
+        // We add this as a child node, but the specific
+        // implementation depends on the driver.
+        // The driver will use the `tx-gpios` and `rx-gpios` properties below
+        // to set up the correct pins for this UART node.
+        serial-port = <&uart0>;
+    };
+};
+
+/* Enable and configure the UART peripheral */
+&uart0 {
+    compatible = "nordic,nrf-uarte";
+    status = "okay";
+
+    // Set the baud rate to the default for the u-blox MIA-M10Q module
+    current-speed = <38400>;
+
+    /* 
+     * Configure pin control (pinctrl) for the UART peripheral.
+     * These pin numbers MUST be replaced with the actual GPIOs
+     * used by the mikroBUS socket on the DVK-BL54L15U.
+     */
+    pinctrl-0 = <&uart0_default>;
+    pinctrl-names = "default";
+};
+
+&pinctrl {
+    /*
+     * Define the default pin configuration for UART0.
+     * Replace the GPIOs with the correct pins for your hardware.
+     */
+    uart0_default: uart0_default {
+        group1 {
+            psels = <NRF_PSEL(UART_RX, 1, 10>, // Example: P0.14 for RX
+                    <NRF_PSEL(UART_TX, 1, 9)>; // Example: P0.15 for TX
+        };
+    };
+};

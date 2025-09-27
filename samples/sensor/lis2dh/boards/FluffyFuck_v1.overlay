@@ -1,0 +1,6 @@
+/ {
+	aliases {
+		led1 = &led1_Red;
+		lis2dh = &lis3dh_accel;
+	};
+};

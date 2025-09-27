@@ -1,0 +1,66 @@
+###RTT Client: ************************************************************ 
+###RTT Client: *               SEGGER Microcontroller GmbH                * 
+###RTT Client: *   Solutions for real time microcontroller applications   * 
+###RTT Client: ************************************************************ 
+###RTT Client: *                                                          * 
+###RTT Client: *       (c) 2012 - 2016  SEGGER Microcontroller GmbH       * 
+###RTT Client: *                                                          * 
+###RTT Client: *     www.segger.com     Support: support@segger.com       * 
+###RTT Client: *                                                          * 
+###RTT Client: ************************************************************ 
+###RTT Client: *                                                          * 
+###RTT Client: * SEGGER J-Link RTT Client   Compiled Mar  5 2025 14:43:55 * 
+###RTT Client: *                                                          * 
+###RTT Client: ************************************************************ 
+
+###RTT Client: -----------------------------------------------
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ...
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: JLink.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ...........................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: jlinkarm_nrf_worker.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ...
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: jlinkarm_nrf_worker.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ...............................
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: plugin-probe-worker.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 .......................
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: plugin-probe-worker.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ......
+###RTT Client: Connected.
+
+SEGGER J-Link V8.18 - Real time terminal output
+SEGGER J-Link (unknown) V1.0, SN=801001737
+Process: plugin-probe-worker.exe
+
+###RTT Client: Connection lost. Going to reconnect.
+###RTT Client: Connecting to J-Link RTT Server via localhost:19021 ........................................
+###RTT Client: Shutting down...

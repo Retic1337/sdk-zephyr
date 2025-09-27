@@ -1,0 +1,266 @@
+/dts-v1/;
+#include <nordic/nrf52833_qiaa.dtsi>
+#include "FluffyFuck_v1-pinctrl.dtsi"
+
+/ {
+	model = "FluffyFuck v1";
+	compatible = "StealthLabDesigns,FluffyFuck-v1";
+
+chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+		/* Use uart1 for all console and shell output (TX=P0.28, RX=P0.25) */
+		zephyr,console = &uart1;
+		zephyr,shell-uart = &uart1;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		led0_Blue: led_0 {
+			gpios = <&gpio1 5 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;    //LED PINS
+			//gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;   //SX_RF_EN
+			label = "Blue LED 0";
+		};
+		led1_Red: led_1 {
+			gpios = <&gpio0 19 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;   //LED PINS
+			//gpios = <&gpio1 9 GPIO_ACTIVE_HIGH>; // SX_RESET
+			label = "Red LED 1";
+		};
+		buzzer: buzzer {
+			gpios = <&gpio1 1 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;	//MIA-M10Q Reset Pin
+			label = "buzzer";
+		};
+	};
+
+	//pwmleds {
+		//compatible = "pwm-leds";
+		//speaker: speaker {
+		//	pwms = <&pwm0 0 PWM_HZ(4000) PWM_POLARITY_NORMAL>;
+		//	label = "Speaker";
+	//};
+	//};
+	aliases {
+	buzzer = &buzzer;
+	//speaker = &speaker;
+	uart0 = &uart0;
+	uart1 = &uart1;
+	led0 = &led0_Blue;
+	led1 = &led1_Red;
+	lora0 = &lora0;
+	lis2dh = &lis3dh_accel;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+	};
+};
+
+&flash0 {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		boot_partition: partition@0 {
+			label = "mcuboot";
+			reg = <0x00000000 DT_SIZE_K(48)>;
+		};
+
+		slot0_partition: partition@c000 {
+			label = "image-0";
+			reg = <0x0000c000 DT_SIZE_K(220)>;
+		};
+
+		slot1_partition: partition@43000 {
+			label = "image-1";
+			reg = <0x00043000 DT_SIZE_K(220)>;
+		};
+
+		storage_partition: partition@7a000 {
+			label = "storage";
+			reg = <0x0007a000 DT_SIZE_K(24)>;
+		};
+	};
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+&gpiote {
+	status = "okay";
+};
+
+&timer0 {
+	status = "okay";
+};
+/* Enable SoC SAADC controller so application can reference it by node label 'adc' */
+&adc {
+	status = "okay";
+	zephyr,pm-device-runtime-auto;
+};
+/*
+&pwm0 {
+    status = "okay";
+    pinctrl-0 = <&pwm0_default>;
+    pinctrl-1 = <&pwm0_sleep>;
+    pinctrl-names = "default", "sleep";
+};
+*/
+&uart0 {
+    compatible = "nordic,nrf-uarte";
+    current-speed = <38400>;
+    status = "okay";
+    pinctrl-0 = <&uart0_default>; 
+    pinctrl-1 = <&uart0_sleep>; 
+	pinctrl-names = "default", "sleep";
+
+	gnss: mia_m10q {
+		compatible = "u-blox,m8";
+		status = "okay";
+		reset-gpios = <&gpio0 17 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+	};
+};
+
+&spi0 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	pinctrl-0 = <&spi0_default>;
+	pinctrl-1 = <&spi0_sleep>;
+	pinctrl-names = "default", "sleep";
+	max-frequency = <DT_FREQ_M(8)>;
+	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+
+	lora0: sx1262@0 {
+		compatible = "semtech,sx1262";
+		reg = <0>;
+		antenna-enable-gpios = <&gpio0 7 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+		reset-gpios = <&gpio1 9 (GPIO_PULL_UP  | GPIO_ACTIVE_LOW)>;
+		busy-gpios = <&gpio0 8 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+		dio1-gpios = <&gpio0 6 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+		spi-max-frequency = <DT_FREQ_M(8)>;
+		dio2-tx-enable;
+		tcxo-power-startup-delay-ms = <10>;
+		dio3-tcxo-voltage = <(0x07)>;
+	};
+};
+
+&i2c1 {
+	status = "okay";
+	compatible = "nordic,nrf-twim";
+	pinctrl-0 = <&i2c1_default>;
+	pinctrl-1 = <&i2c1_sleep>;
+	pinctrl-names = "default", "sleep";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	lis3dh_accel: lis3dh@19 { // Your sensor's address may vary
+		status = "okay";
+		compatible = "st,lis2dh";
+		reg = <0x19>;
+		anym-on-int1;
+		// Adjust the gpio pin for the INT1 line according to your board's wiring
+		irq-gpios = <&gpio0 21 GPIO_ACTIVE_HIGH>, <&gpio0 24 GPIO_ACTIVE_HIGH>; // INT1 mapped as IRQ for LIS3DH
+	};
+};
+
+&pinctrl {
+	/*
+	pwm0_default: pwm0_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 1)>;
+			bias-pull-up;
+			nordic,invert;
+        };
+    };
+
+    pwm0_sleep: pwm0_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT2, 1, 1)>;
+            low-power-enable;
+			bias-pull-up;
+        };
+    };
+	*/
+	spi0_default: spi0_default {
+		group1 {
+			psels = <NRF_PSEL(SPIM_MOSI, 0, 11)>,
+					<NRF_PSEL(SPIM_MISO, 0, 12)>,
+					<NRF_PSEL(SPIM_SCK, 1, 8)>;
+		};
+	};
+	spi0_sleep: spi0_sleep {
+		group1 {
+			psels = <NRF_PSEL(SPIM_MOSI, 0, 11)>,
+					<NRF_PSEL(SPIM_MISO, 0, 12)>,
+					<NRF_PSEL(SPIM_SCK, 1, 8)>;
+			low-power-enable;
+		};
+	};
+	i2c1_default: i2c1_default {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SDA, 0, 22)>,
+					<NRF_PSEL(TWIM_SCL, 0, 20)>;
+			bias-pull-up;
+		};
+	};
+	
+	i2c1_sleep: i2c1_sleep {
+		group1 {
+			psels = <NRF_PSEL(TWIM_SDA, 0, 22)>,
+					<NRF_PSEL(TWIM_SCL, 0, 20)>;
+			low-power-enable;
+			bias-pull-up;
+		};
+	};  
+
+	uart0_default: uart0_default {
+        group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 13)>,
+					<NRF_PSEL(UART_RX, 0, 14)>;
+					bias-pull-up;
+        };
+	};
+	uart0_sleep: uart0_sleep {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 13)>,
+					<NRF_PSEL(UART_RX, 0, 14)>;
+			low-power-enable;
+			bias-pull-up;
+		};
+	};
+
+	/* UART1 pinctrl (TX=P0.28, RX=P0.25) */
+	uart1_default: uart1_default {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 28)>,
+					<NRF_PSEL(UART_RX, 0, 25)>;
+					bias-pull-up;
+		};
+	};
+	uart1_sleep: uart1_sleep {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 28)>,
+					<NRF_PSEL(UART_RX, 0, 25)>;
+			low-power-enable;
+			bias-pull-up;
+		};
+	};
+};
+
+&uart1 {
+	compatible = "nordic,nrf-uarte";
+	/* Increased baud for console output */
+	current-speed = <921600>;
+	status = "okay";
+	pinctrl-0 = <&uart1_default>;
+	pinctrl-1 = <&uart1_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+
+

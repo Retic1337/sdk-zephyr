@@ -1,0 +1,7 @@
+device nRF52833_xxAA
+speed 4000
+connect
+# Resume execution
+g
+# exit the commander
+exit

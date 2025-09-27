@@ -40,14 +40,20 @@ uint32_t sx126x_get_dio1_pin_state(struct sx126x_data *dev_data)
 
 void sx126x_dio1_irq_enable(struct sx126x_data *dev_data)
 {
+	LOG_DBG("Enabling DIO1 IRQ (pin %u)", sx126x_gpio_dio1.pin);
 	gpio_pin_interrupt_configure_dt(&sx126x_gpio_dio1,
-				     GPIO_INT_EDGE_TO_ACTIVE);
+					 GPIO_INT_EDGE_TO_ACTIVE);
+	/* Log current pin state for correlation */
+	LOG_DBG("DIO1 pin state after enable: %d", gpio_pin_get_dt(&sx126x_gpio_dio1));
 }
 
 void sx126x_dio1_irq_disable(struct sx126x_data *dev_data)
 {
+	LOG_DBG("Disabling DIO1 IRQ (pin %u)", sx126x_gpio_dio1.pin);
 	gpio_pin_interrupt_configure_dt(&sx126x_gpio_dio1,
-				     GPIO_INT_DISABLE);
+					 GPIO_INT_DISABLE);
+	/* Log current pin state for correlation */
+	LOG_DBG("DIO1 pin state after disable: %d", gpio_pin_get_dt(&sx126x_gpio_dio1));
 }
 
 static void sx126x_dio1_irq_callback(const struct device *dev,
@@ -55,8 +61,10 @@ static void sx126x_dio1_irq_callback(const struct device *dev,
 {
 	struct sx126x_data *dev_data = CONTAINER_OF(cb, struct sx126x_data,
 						    dio1_irq_callback);
-
 	if (pins & BIT(sx126x_gpio_dio1.pin)) {
+		int state = gpio_pin_get_dt(&sx126x_gpio_dio1);
+		LOG_DBG("DIO1 IRQ callback triggered (pins=0x%08" PRIx32 ") pin=%u state=%d",
+				pins, sx126x_gpio_dio1.pin, state);
 		k_work_submit(&dev_data->dio1_irq_work);
 	}
 }

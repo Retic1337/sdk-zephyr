@@ -238,6 +238,11 @@ void SX126xAntSwOn(void)
 #if HAVE_GPIO_ANTENNA_ENABLE
 	LOG_DBG("Enabling antenna switch");
 	gpio_pin_set_dt(&dev_config.antenna_enable, 1);
+	/* Read back and log the pin state for diagnostics */
+	{
+		int val = gpio_pin_get_dt(&dev_config.antenna_enable);
+		LOG_DBG("Antenna enable pin after set: %d", val);
+	}
 #else
 	LOG_DBG("No antenna switch configured");
 #endif
@@ -248,6 +253,11 @@ void SX126xAntSwOff(void)
 #if HAVE_GPIO_ANTENNA_ENABLE
 	LOG_DBG("Disabling antenna switch");
 	gpio_pin_set_dt(&dev_config.antenna_enable, 0);
+	/* Read back and log the pin state for diagnostics */
+	{
+		int val = gpio_pin_get_dt(&dev_config.antenna_enable);
+		LOG_DBG("Antenna enable pin after clear: %d", val);
+	}
 #else
 	LOG_DBG("No antenna switch configured");
 #endif

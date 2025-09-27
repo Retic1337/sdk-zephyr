@@ -1,0 +1,6 @@
+r
+h
+loadfile build_1\zephyr\zephyr.elf
+r
+g
+exit

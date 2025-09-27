@@ -1,120 +1,72 @@
 /*
- * Copyright (c) 2019 Nordic Semiconductor ASA
+ * Copyright (c) 2019 Manivannan Sadhasivam
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <stdio.h>
-#include <zephyr/kernel.h>
 #include <zephyr/device.h>
-#include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/lora.h>
+#include <errno.h>
+#include <zephyr/sys/util.h>
+#include <zephyr/kernel.h>
 
-static void fetch_and_display(const struct device *sensor)
-{
-	static unsigned int count;
-	struct sensor_value accel[3];
-	struct sensor_value temperature;
-	const char *overrun = "";
-	int rc = sensor_sample_fetch(sensor);
+#define DEFAULT_RADIO_NODE DT_ALIAS(lora0)
+BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DEFAULT_RADIO_NODE),
+	     "No default LoRa radio specified in DT");
 
-	++count;
-	if (rc == -EBADMSG) {
-		/* Sample overrun.  Ignore in polled mode. */
-		if (IS_ENABLED(CONFIG_LIS2DH_TRIGGER)) {
-			overrun = "[OVERRUN] ";
-		}
-		rc = 0;
-	}
-	if (rc == 0) {
-		rc = sensor_channel_get(sensor,
-					SENSOR_CHAN_ACCEL_XYZ,
-					accel);
-	}
-	if (rc < 0) {
-		printf("ERROR: Update failed: %d\n", rc);
-	} else {
-		printf("#%u @ %u ms: %sx %f , y %f , z %f",
-		       count, k_uptime_get_32(), overrun,
-		       sensor_value_to_double(&accel[0]),
-		       sensor_value_to_double(&accel[1]),
-		       sensor_value_to_double(&accel[2]));
-	}
+#define MAX_DATA_LEN 12
 
-	if (IS_ENABLED(CONFIG_LIS2DH_MEASURE_TEMPERATURE)) {
-		if (rc == 0) {
-			rc = sensor_channel_get(sensor, SENSOR_CHAN_DIE_TEMP, &temperature);
-			if (rc < 0) {
-				printf("\nERROR: Unable to read temperature:%d\n", rc);
-			} else {
-				printf(", t %f\n", sensor_value_to_double(&temperature));
-			}
-		}
+#define LOG_LEVEL CONFIG_LOG_DEFAULT_LEVEL
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(lora_send);
 
-	} else {
-		printf("\n");
-	}
-}
-
-#ifdef CONFIG_LIS2DH_TRIGGER
-static void trigger_handler(const struct device *dev,
-			    const struct sensor_trigger *trig)
-{
-	fetch_and_display(dev);
-}
-#endif
+char data[MAX_DATA_LEN] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd', ' ', '0'};
 
 int main(void)
 {
-	const struct device *const sensor = DEVICE_DT_GET_ANY(st_lis2dh);
+	const struct device *const lora_dev = DEVICE_DT_GET(DEFAULT_RADIO_NODE);
+	struct lora_modem_config config;
+	int ret;
 
-	if (sensor == NULL) {
-		printf("No device found\n");
+	if (!device_is_ready(lora_dev)) {
+		LOG_ERR("%s Device not ready", lora_dev->name);
 		return 0;
 	}
-	if (!device_is_ready(sensor)) {
-		printf("Device %s is not ready\n", sensor->name);
+
+	config.frequency = 915000000;
+	config.bandwidth = BW_125_KHZ;
+	config.datarate = SF_7;
+	config.preamble_len = 8;
+	config.coding_rate = CR_4_5;
+	config.iq_inverted = false;
+	config.public_network = true;
+	config.tx_power = 22;
+	config.tx = true;
+
+	ret = lora_config(lora_dev, &config);
+	if (ret < 0) {
+		LOG_ERR("LoRa config failed");
 		return 0;
 	}
 
-#if CONFIG_LIS2DH_TRIGGER
-	{
-		struct sensor_trigger trig;
-		int rc;
-
-		trig.type = SENSOR_TRIG_DATA_READY;
-		trig.chan = SENSOR_CHAN_ACCEL_XYZ;
-
-		if (IS_ENABLED(CONFIG_LIS2DH_ODR_RUNTIME)) {
-			struct sensor_value odr = {
-				.val1 = 1,
-			};
-
-			rc = sensor_attr_set(sensor, trig.chan,
-					     SENSOR_ATTR_SAMPLING_FREQUENCY,
-					     &odr);
-			if (rc != 0) {
-				printf("Failed to set odr: %d\n", rc);
-				return 0;
-			}
-			printf("Sampling at %u Hz\n", odr.val1);
-		}
-
-		rc = sensor_trigger_set(sensor, &trig, trigger_handler);
-		if (rc != 0) {
-			printf("Failed to set trigger: %d\n", rc);
+	while (1) {
+		ret = lora_send(lora_dev, data, MAX_DATA_LEN);
+		if (ret < 0) {
+			LOG_ERR("LoRa send failed");
 			return 0;
 		}
 
-		printf("Waiting for triggers\n");
-		while (true) {
-			k_sleep(K_MSEC(2000));
+		LOG_INF("Data sent %c!", data[MAX_DATA_LEN - 1]);
+
+		/* Send data at 1s interval */
+		k_sleep(K_MSEC(1000));
+
+		/* Increment final character to differentiate packets */
+		if (data[MAX_DATA_LEN - 1] == '9') {
+			data[MAX_DATA_LEN - 1] = '0';
+		} else {
+			data[MAX_DATA_LEN - 1] += 1;
 		}
 	}
-#else /* CONFIG_LIS2DH_TRIGGER */
-	printf("Polling at 0.5 Hz\n");
-	while (true) {
-		fetch_and_display(sensor);
-		k_sleep(K_MSEC(2000));
-	}
-#endif /* CONFIG_LIS2DH_TRIGGER */
+	return 0;
 }

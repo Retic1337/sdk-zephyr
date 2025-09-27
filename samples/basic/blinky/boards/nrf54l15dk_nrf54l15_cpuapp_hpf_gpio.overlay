@@ -1,9 +1,59 @@
-/*
- * Copyright (c) 2024 Nordic Semiconductor ASA
- *
- * SPDX-License-Identifier: LicenseRef-Nordic-5-Clause
- */
+/*/*
 
-&led0 {
-	gpios = <&hpf_gpio 9 GPIO_ACTIVE_HIGH>;
+ * Copyright (c) 2024 Nordic Semiconductor ASA * Copyright (c) 2024 Nordic Semiconductor ASA
+
+ * *
+
+ * SPDX-License-Identifier: LicenseRef-Nordic-5-Clause * SPDX-License-Identifier: LicenseRef-Nordic-5-Clause
+
+ */ */
+
+
+
+&led0 {&led0 {
+
+    gpios = <&hpf_gpio 9 GPIO_ACTIVE_HIGH>;	gpios = <&hpf_gpio 9 GPIO_ACTIVE_HIGH>;
+
+};};
+
+
+
+/* Configure UART0 for MIA-M10Q *//* Configure UART0 for MIA-M10Q */
+
+&uart0 {&uart0 {
+
+    status = "okay";    status = "okay";
+
+    current-speed = <38400>;    current-speed = <38400>;
+
+    compatible = "nordic,nrf-uarte";    compatible = "nordic,nrf-uarte";
+
+    pinctrl-0 = <&uart0_default>;    pinctrl-0 = <&uart0_default>;
+
+    pinctrl-1 = <&uart0_sleep>;    pinctrl-1 = <&uart0_sleep>;
+
+    pinctrl-names = "default", "sleep";    pinctrl-names = "default", "sleep";
+
+};};
+
+
+
+/* Configure LIS2DH interrupt *//* GNSS configuration */
+
+&lis2dh {/ {
+
+    status = "okay";    gnss {
+
+    irq-gpios = <&hpf_gpio 10 GPIO_ACTIVE_HIGH>;        compatible = "u-blox,mia-m10q";
+
+    int1-gpio-config = <1>;  // Rising edge        status = "okay";
+
+    anym-mode = <0>;        // OR combination        reset-gpios = <&hpf_gpio 17 GPIO_ACTIVE_LOW>;
+
+    anym-no-latch = <0>;    // Latch interrupts    };
+
+};};
+
+&gpio0 {
+    status = "okay";
 };
