@@ -47,18 +47,38 @@ int main(void)
 		return 0;
 	}
 	LOG_ERR("5");
+	/* Use async send with a pollable signal so we can detect completion */
+	struct k_poll_signal async_sig;
+	k_poll_signal_init(&async_sig);
+
 	while (1) {
-		LOG_ERR("6");
-		ret = lora_send(lora_dev, data, MAX_DATA_LEN);
-		LOG_ERR("7");
+		LOG_DBG("starting async send");
+
+		k_poll_signal_reset(&async_sig);
+		ret = lora_send_async(lora_dev, data, MAX_DATA_LEN, &async_sig);
 		if (ret < 0) {
-			LOG_ERR("LoRa send failed");
+			LOG_ERR("lora_send_async failed: %d", ret);
 			return 0;
 		}
-		
-		LOG_INF("Data sent!");
 
-		/* Send data at 1s interval */
+		/* wait for completion (5s timeout) */
+		struct k_poll_event ev = K_POLL_EVENT_INITIALIZER(K_POLL_TYPE_SIGNAL,
+														  K_POLL_MODE_NOTIFY_ONLY,
+														  &async_sig);
+		int rc = k_poll(&ev, 1, K_MSEC(5000));
+		if (rc != 0) {
+			LOG_ERR("k_poll failed: %d", rc);
+		} else {
+			int signaled, result;
+			k_poll_signal_check(&async_sig, &signaled, &result);
+			if (signaled > 0 && result == 0) {
+				LOG_INF("Async send completed OK");
+			} else {
+				LOG_ERR("Async send failed/completed with code %d (signaled=%d)", result, signaled);
+			}
+		}
+
+		/* Send data at 500ms interval */
 		k_sleep(K_MSEC(500));
 	}
 	return 0;
