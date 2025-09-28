@@ -14,7 +14,11 @@
 /* LoRaMac-node specific includes */
 #include <radio.h>
 
+#include <sx126x-board.h>
+
 #include "sx12xx_common.h"
+/* Ensure we can call the SX126x wakeup helper to re-enable DIO1 IRQ */
+#include <sx126x/sx126x.h>
 
 #define STATE_FREE      0
 #define STATE_BUSY      1
@@ -167,7 +171,25 @@ static void sx12xx_ev_tx_done(void)
 
 static void sx12xx_ev_tx_timed_out(void)
 {
-	/* Just release the modem */
+	uint16_t irq_status;
+
+	/* Some TX_DONE events may have been latched by the radio but the
+	 * host GPIO edge detector missed the DIO1 pulse. Read the radio IRQ
+	 * status to see if a TX_DONE occurred and handle it as a success.
+	 */
+	irq_status = SX126xGetIrqStatus();
+	if (irq_status & IRQ_TX_DONE) {
+		/* clear the IRQ and raise the operation_done signal */
+		SX126xClearIrqStatus(IRQ_TX_DONE);
+		if (modem_release(&dev_data)) {
+			if (dev_data.operation_done) {
+				k_poll_signal_raise(dev_data.operation_done, 0);
+			}
+		}
+		return;
+	}
+
+	/* No TX_DONE latched; just release the modem */
 	modem_release(&dev_data);
 }
 
@@ -220,7 +242,6 @@ int sx12xx_lora_send(const struct device *dev, uint8_t *data,
 				   dev_data.tx_cfg.coding_rate,
 				   dev_data.tx_cfg.preamble_len,
 				   0, data_len, true);
-	LOG_DBG("Expected air time of %d bytes = %dms", data_len, air_time);
 
 	/* Wait for the packet to finish transmitting.
 	 * Use twice the tx duration to ensure that we are actually detecting
@@ -249,8 +270,48 @@ int sx12xx_lora_send_async(const struct device *dev, uint8_t *data,
 	/* Store signal */
 	dev_data.operation_done = async;
 
+	/* Wake up the radio and ensure DIO1 IRQ is enabled before sending.
+	 * This protects against missing a very short TX_DONE pulse on DIO1.
+	 */
+	SX126xWakeup();
+	/* Read and clear any pending IRQs that may have been set while the
+	 * radio was asleep. This prevents a stale IRQ state from being
+	 * missed by the host GPIO interrupt configuration when we enable
+	 * the DIO1 GPIO IRQ below.
+	 */
+	{
+		uint16_t pending = SX126xGetIrqStatus();
+		if (pending) {
+			LOG_DBG("sx12xx: clearing pending radio IRQs: 0x%04x", pending);
+			SX126xClearIrqStatus(pending);
+		}
+	}
+	/* If DIO1 is currently asserted, wait briefly for it to deassert so
+	 * that the next RX/TX_DONE rising edge will be seen by the GPIO edge
+	 * detector. Poll for up to 20 ms in 1 ms steps.
+	 */
+	{
+		int max_wait_ms = 20;
+		int waited = 0;
+		for (; waited < max_wait_ms; waited++) {
+			if (SX126xGetDio1PinState() == 0) {
+				break;
+			}
+			k_msleep(1);
+		}
+		if (waited && waited >= max_wait_ms) {
+			LOG_WRN("sx12xx: wait-for-low timed out after %dms; proceeding", waited);
+		}
+	}
+	/* Ensure the radio will raise DIO1 for TX_DONE/timeout before sending.
+	 * Some radio frontends or versions may require the IRQ params to be
+	 * explicitly set while awake to guarantee a DIO pulse is produced.
+	 */
+	SX126xSetDioIrqParams(IRQ_TX_DONE | IRQ_RX_TX_TIMEOUT,
+					IRQ_TX_DONE | IRQ_RX_TX_TIMEOUT,
+					IRQ_RADIO_NONE,
+					IRQ_RADIO_NONE);
 	Radio.SetMaxPayloadLength(MODEM_LORA, data_len);
-
 	Radio.Send(data, data_len);
 
 	return 0;

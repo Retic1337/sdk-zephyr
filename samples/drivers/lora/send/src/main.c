@@ -21,6 +21,14 @@ char data[MAX_DATA_LEN] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd'};
 int main(void)
 {
 	printk("1\n");
+	printk("[%u] APP: boot\n", (uint32_t)k_uptime_get_32());
+	const struct gpio_dt_spec dio1 = GPIO_DT_SPEC_GET(DEFAULT_RADIO_NODE, dio1_gpios);
+	if (device_is_ready(dio1.port)) {
+		int v = gpio_pin_get_dt(&dio1);
+		printk("APP: initial DIO1 direct read: %d (port=%s pin=%d)\n", v, dio1.port->name, dio1.pin);
+	} else {
+		printk("APP: DIO1 GPIO port not ready\n");
+	}
 	const struct device *const lora_dev = DEVICE_DT_GET(DEFAULT_RADIO_NODE);
 	struct lora_modem_config config;
 	int ret;
@@ -51,7 +59,12 @@ int main(void)
 	k_poll_signal_init(&async_sig);
 
 	while (1) {
-	printk("starting async send\n");
+	printk("[%u] starting async send\n", (uint32_t)k_uptime_get_32());
+
+        if (device_is_ready(dio1.port)) {
+			int v = gpio_pin_get_dt(&dio1);
+			printk("[%u] APP: DIO1 before send: %d\n", (uint32_t)k_uptime_get_32(), v);
+        }
 
 		k_poll_signal_reset(&async_sig);
 		ret = lora_send_async(lora_dev, data, MAX_DATA_LEN, &async_sig);
@@ -66,19 +79,26 @@ int main(void)
 														  &async_sig);
 		int rc = k_poll(&ev, 1, K_MSEC(5000));
 		if (rc != 0) {
-			printk("k_poll failed: %d\n", rc);
+			printk("[%u] k_poll failed: %d\n", (uint32_t)k_uptime_get_32(), rc);
 		} else {
 			int signaled, result;
 			k_poll_signal_check(&async_sig, &signaled, &result);
 			if (signaled > 0 && result == 0) {
-				printk("Async send completed OK\n");
+				printk("[%u] Async send completed OK\n", (uint32_t)k_uptime_get_32());
 			} else {
-				printk("Async send failed/completed with code %d (signaled=%d)\n", result, signaled);
+				printk("[%u] Async send failed/completed with code %d (signaled=%d)\n", (uint32_t)k_uptime_get_32(), result, signaled);
 			}
+		}
+
+		if (device_is_ready(dio1.port)) {
+			int v = gpio_pin_get_dt(&dio1);
+			printk("[%u] APP: DIO1 after send: %d\n", (uint32_t)k_uptime_get_32(), v);
 		}
 
 		/* Send data at 500ms interval */
 		k_sleep(K_MSEC(500));
-	}
+		}
+
 	return 0;
+
 }

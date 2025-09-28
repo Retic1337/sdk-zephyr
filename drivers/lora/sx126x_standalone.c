@@ -41,10 +41,21 @@ uint32_t sx126x_get_dio1_pin_state(struct sx126x_data *dev_data)
 void sx126x_dio1_irq_enable(struct sx126x_data *dev_data)
 {
 	LOG_DBG("Enabling DIO1 IRQ (pin %u)", sx126x_gpio_dio1.pin);
+	/* Use both-edge detection for diagnostics so we don't miss polarity */
 	gpio_pin_interrupt_configure_dt(&sx126x_gpio_dio1,
-					 GPIO_INT_EDGE_TO_ACTIVE);
+					 GPIO_INT_EDGE_BOTH);
 	/* Log current pin state for correlation */
-	LOG_DBG("DIO1 pin state after enable: %d", gpio_pin_get_dt(&sx126x_gpio_dio1));
+	int state = gpio_pin_get_dt(&sx126x_gpio_dio1);
+	LOG_DBG("DIO1 pin state after enable: %d", state);
+
+	/* If the pin is already asserted when we enable the IRQ, the
+	 * edge may have been missed. Synthesize the IRQ by submitting the
+	 * dio1 work to ensure the radio IRQ status is read and cleared.
+	 */
+	if (state) {
+		LOG_DBG("DIO1 already asserted after enable; submitting dio1 work");
+		k_work_submit(&dev_data->dio1_irq_work);
+	}
 }
 
 void sx126x_dio1_irq_disable(struct sx126x_data *dev_data)
@@ -88,10 +99,12 @@ int sx126x_variant_init(const struct device *dev)
 	gpio_init_callback(&dev_data->dio1_irq_callback,
 			   sx126x_dio1_irq_callback, BIT(sx126x_gpio_dio1.pin));
 	if (gpio_add_callback(sx126x_gpio_dio1.port,
-			      &dev_data->dio1_irq_callback) < 0) {
+				  &dev_data->dio1_irq_callback) < 0) {
 		LOG_ERR("Could not set GPIO callback for DIO1 interrupt.");
 		return -EIO;
 	}
+	/* Log initial DIO1 pin state after callback setup for diagnostics */
+	LOG_DBG("Initial DIO1 pin state: %d", gpio_pin_get_dt(&sx126x_gpio_dio1));
 
 	return 0;
 }
