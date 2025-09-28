@@ -39,6 +39,18 @@ static const struct device *g_lora_dev = NULL;
 static struct k_work g_lora_send_work;
 static atomic_t g_lora_send_busy = ATOMIC_INIT(0);
 
+/* Message queue used to request LoRa sends from the interrupt handler.
+ * Using a dedicated thread for TX avoids running potentially blocking
+ * operations on the system workqueue (sysworkq), which has limited
+ * stack and caused a usage fault in practice.
+ */
+K_MSGQ_DEFINE(g_lora_msgq, sizeof(uint32_t), 4, 4);
+
+/* LoRa TX thread declared below via K_THREAD_DEFINE */
+static void lora_tx_thread(void *p1, void *p2, void *p3);
+K_THREAD_DEFINE(lora_thread_id, 1024, lora_tx_thread, NULL, NULL, NULL,
+				7, 0, 0);
+
 /* LED helper that respects active-low flag */
 static void led_set(bool on)
 {
@@ -99,13 +111,15 @@ void int_work_handler(struct k_work *work)
 		k_work_schedule(&g_int_rearm_work, K_MSEC(500));
 	}
 
-	/* Trigger LoRa send work (non-blocking). If a send is already in
-	 * progress, drop this request.
+	/* Enqueue a LoRa send request; drop if queue full. The actual send is
+	 * performed by a dedicated thread to avoid using sysworkq.
 	 */
-	if (g_lora_dev && !atomic_cas(&g_lora_send_busy, 0, 1)) {
-		/* someone else set busy already */
-	} else if (g_lora_dev) {
-		k_work_submit(&g_lora_send_work);
+	if (g_lora_dev) {
+		uint32_t token = (uint32_t)k_uptime_get_32();
+		int qrc = k_msgq_put(&g_lora_msgq, &token, K_NO_WAIT);
+		if (qrc != 0) {
+			printk("APP: LoRa msgq full, dropping event\n");
+		}
 	}
 }
 
@@ -294,64 +308,94 @@ int main(void)
 	/* Periodic XYZ thread removed — device is now interrupt-driven. */
 
 	printk("1\n");
-	const struct device *const lora_dev = DEVICE_DT_GET(DEFAULT_RADIO_NODE);
-	struct lora_modem_config config;
-	int ret;
-	printk("2\n");
-	if (!device_is_ready(lora_dev)) {
-	printk("%s Device not ready\n", lora_dev->name);
-		return 0;
+	/* Configure LoRa once at boot and use the global g_lora_dev so
+	 * motion interrupts can trigger sends via g_lora_send_work.
+	 */
+	g_lora_dev = DEVICE_DT_GET(DEFAULT_RADIO_NODE);
+	if (!device_is_ready(g_lora_dev)) {
+		printk("LORA: device %s not ready\n", g_lora_dev ? g_lora_dev->name : "(null)");
+		g_lora_dev = NULL;
+	} else {
+		struct lora_modem_config config = {
+			.frequency = 915000000,
+			.bandwidth = BW_125_KHZ,
+			.datarate = SF_10,
+			.preamble_len = 8,
+			.coding_rate = CR_4_5,
+			.iq_inverted = false,
+			.public_network = true,
+			.tx_power = 22,
+			.tx = true,
+		};
+		int ret = lora_config(g_lora_dev, &config);
+		if (ret < 0) {
+			printk("LORA: config failed: %d\n", ret);
+			g_lora_dev = NULL;
+		} else {
+			printk("LORA: configured OK\n");
+		}
 	}
-	printk("3\n");
-	config.frequency = 915000000;
-	config.bandwidth = BW_125_KHZ;
-	config.datarate = SF_10;
-	config.preamble_len = 8;
-	config.coding_rate = CR_4_5;
-	config.iq_inverted = false;
-	config.public_network = true;
-	config.tx_power = 22;
-	config.tx = true;
-	printk("4\n");
-	ret = lora_config(lora_dev, &config);
-	if (ret < 0) {
-		printk("LoRa config failed\n");
-		return 0;
+
+	/* initialize LoRa send work for compatibility (unused now) */
+	k_work_init(&g_lora_send_work, lora_send_work_handler);
+
+	/* Main loop: idle, motion interrupts will enqueue sends and the
+	 * dedicated lora_tx_thread will perform transmissions.
+	 */
+	while (1) {
+		k_sleep(K_SECONDS(1));
 	}
-	printk("5\n");
-	/* Use async send with a pollable signal so we can detect completion */
-	struct k_poll_signal async_sig;
-	k_poll_signal_init(&async_sig);
+}
+
+/* Dedicated LoRa TX thread: waits for send requests on g_lora_msgq and
+ * performs an asynchronous send with a k_poll wait for completion.
+ */
+static void lora_tx_thread(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	uint32_t token;
 
 	while (1) {
-	printk("starting async send\n");
-
-		k_poll_signal_reset(&async_sig);
-		ret = lora_send_async(lora_dev, data, MAX_DATA_LEN, &async_sig);
-		if (ret < 0) {
-			printk("lora_send_async failed: %d\n", ret);
-			return 0;
+		int rc = k_msgq_get(&g_lora_msgq, &token, K_FOREVER);
+		if (rc != 0) {
+			/* Shouldn't happen with K_FOREVER */
+			continue;
 		}
 
-		/* wait for completion (5s timeout) */
+		if (!g_lora_dev) {
+			printk("LORA_TX: no device, dropping\n");
+			continue;
+		}
+
+		/* single-shot async send */
+		struct k_poll_signal async_sig;
+		k_poll_signal_init(&async_sig);
+
+		int ret = lora_send_async(g_lora_dev, data, MAX_DATA_LEN, &async_sig);
+		if (ret < 0) {
+			printk("LORA_TX: lora_send_async failed: %d\n", ret);
+			continue;
+		}
+
 		struct k_poll_event ev = K_POLL_EVENT_INITIALIZER(K_POLL_TYPE_SIGNAL,
 														  K_POLL_MODE_NOTIFY_ONLY,
 														  &async_sig);
-		int rc = k_poll(&ev, 1, K_MSEC(5000));
-		if (rc != 0) {
-			printk("k_poll failed: %d\n", rc);
-		} else {
-			int signaled, result;
-			k_poll_signal_check(&async_sig, &signaled, &result);
-			if (signaled > 0 && result == 0) {
-				printk("Async send completed OK\n");
-			} else {
-				printk("Async send failed/completed with code %d (signaled=%d)\n", result, signaled);
-			}
+		int prc = k_poll(&ev, 1, K_MSEC(5000));
+		if (prc != 0) {
+			printk("LORA_TX: k_poll failed: %d\n", prc);
+			continue;
 		}
 
-		/* Send data at 500ms interval */
-		k_sleep(K_MSEC(500));
+		int signaled, result;
+		k_poll_signal_check(&async_sig, &signaled, &result);
+		if (signaled > 0 && result == 0) {
+			printk("LORA_TX: send completed OK (token=%u)\n", token);
+		} else {
+			printk("LORA_TX: send failed/completed with code %d (signaled=%d) token=%u\n",
+				   result, signaled, token);
+		}
 	}
-	return 0;
 }
