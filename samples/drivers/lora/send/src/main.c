@@ -12,10 +12,9 @@
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/gpio.h>
 #include "lis3dh_raw.h"
-#include <zephyr/sys/util.h>
-#include <zephyr/kernel.h>
-#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/gpio/gpio_utils.h>
+#include <zephyr/pm/device.h>
+#include <zephyr/pm/state.h>
 #if defined(CONFIG_BT)
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/hci.h>
@@ -46,12 +45,26 @@ static bool g_led_blue_invert_override = false;
 static struct k_work g_int_work;
 static struct k_work_delayable g_led_off_work;
 static struct k_work_delayable g_blue_led_off_work;
+/* Rapid-blink work for LoRa TX indicator (red LED) */
+static struct k_work_delayable g_led_blink_work;
+static atomic_t g_led_blinking = ATOMIC_INIT(0);
+/* Watchdog to force-stop blinking if something goes wrong */
+static struct k_work_delayable g_led_blink_watchdog;
 /* Delayed work to re-arm the INT1 GPIO after a debounce interval */
 static struct k_work_delayable g_int_rearm_work;
 /* LoRa device and send work (triggered from motion ISR) */
 static const struct device *g_lora_dev = NULL;
 static struct k_work g_lora_send_work;
 static atomic_t g_lora_send_busy = ATOMIC_INIT(0);
+
+/* Power-control globals for GNSS and SX1262 enable/reset pins */
+static const struct device *g_gnss_reset_dev = NULL;
+static int g_gnss_reset_pin = -1;
+static int g_gnss_reset_flags = 0;
+
+static const struct device *g_sx_en_dev = NULL;
+static int g_sx_en_pin = -1;
+static int g_sx_en_flags = 0;
 
 /* Message queue used to request LoRa sends from the interrupt handler.
  * Using a dedicated thread for TX avoids running potentially blocking
@@ -201,11 +214,9 @@ void int_work_handler(struct k_work *work)
 		printk("INT_HANDLER: clear_int1_src failed: %d\n", rc);
 	}
 
-	/* Blink LED briefly */
-	if (device_is_ready(g_led_dev)) {
-		led_set(true);
-		/* LED will be turned off after the LoRa transmission completes */
-	}
+	/* Do not light the main LED on raw motion. The red LED is only used
+	 * to indicate a nearby BLE device or to show LoRa transmission activity.
+	 */
 
 	/* Log INT1 GPIO pin state while handling interrupt */
 	if (device_is_ready(g_int_gpio)) {
@@ -288,6 +299,37 @@ void led_off_handler(struct k_work *work)
 	}
 }
 
+/* Rapid blink handler: toggles the red LED while g_led_blinking is set */
+void led_blink_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (!device_is_ready(g_led_dev)) {
+		return;
+	}
+	static bool state = false;
+	if ((int)atomic_get(&g_led_blinking) == 0) {
+		/* ensure LED is off when stop blinking */
+		led_set(false);
+		return;
+	}
+	state = !state;
+	led_set(state);
+	/* reschedule for rapid blink (100 ms) */
+	k_work_schedule(&g_led_blink_work, K_MSEC(100));
+}
+
+/* Watchdog handler: stop blinking if watchdog fires */
+void led_blink_watchdog_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	atomic_set(&g_led_blinking, 0);
+	k_work_cancel_delayable(&g_led_blink_work);
+	if (device_is_ready(g_led_dev)) {
+		led_set(false);
+	}
+	printk("APP: led blink watchdog expired; forced LED off\n");
+}
+
 /* Blue LED helper that respects active-low flag */
 static void blue_led_set(bool on)
 {
@@ -330,10 +372,10 @@ BUILD_ASSERT(DT_NODE_HAS_STATUS_OKAY(DEFAULT_RADIO_NODE),
 char data[MAX_DATA_LEN] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd'};
 
 /* Eddystone scan and decision parameters */
-/* Increase scan window to 3000 ms to give more time to discover Eddystone
+/* Increase scan window to 4000 ms to give more time to discover Eddystone
  * advertisers; adjust this value if you want shorter or longer scans.
  */
-#define EDDYSTONE_SCAN_MS 3000
+#define EDDYSTONE_SCAN_MS 4000
 /* RSSI threshold (dBm) to treat an advertiser as "close"; adjust as needed */
 #define EDDYSTONE_CLOSE_RSSI -55
 
@@ -350,10 +392,27 @@ void lora_send_work_handler(struct k_work *work)
 	struct k_poll_signal async_sig;
 	k_poll_signal_init(&async_sig);
 
-	int ret = lora_send_async(g_lora_dev, data, MAX_DATA_LEN, &async_sig);
+	/* Build a minimal payload: [RSSI:int8 = -128][6 bytes zero addr] */
+	uint8_t minimal_payload[7];
+	minimal_payload[0] = (uint8_t)(int8_t)-128;
+	for (int i = 1; i < 7; i++) {
+		minimal_payload[i] = 0;
+	}
+
+	/* Start rapid blink to indicate TX in progress (legacy work path) */
+	atomic_set(&g_led_blinking, 1);
+	k_work_schedule(&g_led_blink_work, K_NO_WAIT);
+	/* Kick watchdog to ensure blink stops in case of a hang */
+	k_work_schedule(&g_led_blink_watchdog, K_SECONDS(5));
+
+	int ret = lora_send_async(g_lora_dev, minimal_payload, sizeof(minimal_payload), &async_sig);
 	if (ret < 0) {
 		printk("LORA_WORK: lora_send_async failed: %d\n", ret);
 		atomic_set(&g_lora_send_busy, 0);
+	/* stop blinking and ensure LED off */
+	atomic_set(&g_led_blinking, 0);
+	k_work_cancel_delayable(&g_led_blink_work);
+	k_work_cancel_delayable(&g_led_blink_watchdog);
 		if (device_is_ready(g_led_dev)) {
 			led_set(false);
 		}
@@ -376,6 +435,10 @@ void lora_send_work_handler(struct k_work *work)
 		}
 	}
 	atomic_set(&g_lora_send_busy, 0);
+	/* Stop rapid blink and ensure LED off when work completes */
+	atomic_set(&g_led_blinking, 0);
+	k_work_cancel_delayable(&g_led_blink_work);
+	k_work_cancel_delayable(&g_led_blink_watchdog);
 	if (device_is_ready(g_led_dev)) {
 		led_set(false);
 	}
@@ -414,6 +477,59 @@ int main(void)
 	g_int_pin = int_pin;
 	g_int_flags = int_flags;
 
+	/* --- Power-control devices ---
+	 * Find DT nodes for GNSS and LoRa radio and locate their control GPIOs
+	 * (reset/enable pins) so the application can power them down when idle.
+	 * We don't assume the pins exist; use device_is_ready checks before use.
+	 */
+	/* GNSS reset/control: defined as reset-gpios on the GNSS node (node label 'gnss') */
+	g_gnss_reset_dev = NULL;
+	g_gnss_reset_pin = -1;
+	g_gnss_reset_flags = 0;
+	if (DT_NODE_EXISTS(DT_NODELABEL(gnss)) && DT_NODE_HAS_PROP(DT_NODELABEL(gnss), reset_gpios)) {
+		g_gnss_reset_dev = DEVICE_DT_GET(DT_GPIO_CTLR(DT_NODELABEL(gnss), reset_gpios));
+		g_gnss_reset_pin = DT_GPIO_PIN(DT_NODELABEL(gnss), reset_gpios);
+		g_gnss_reset_flags = DT_GPIO_FLAGS(DT_NODELABEL(gnss), reset_gpios);
+	}
+
+	/* LoRa (sx1262) radio: antenna-enable, reset, busy and dio pins are available
+	 * We'll use antenna-enable (antenna-enable-gpios) or reset to control power
+	 */
+	g_sx_en_dev = NULL;
+	g_sx_en_pin = -1;
+	g_sx_en_flags = 0;
+	if (DT_NODE_HAS_PROP(DT_NODELABEL(lora0), antenna_enable_gpios) || DT_NODE_HAS_PROP(DT_NODELABEL(lora0), reset_gpios)) {
+		if (DT_NODE_HAS_PROP(DT_NODELABEL(lora0), antenna_enable_gpios)) {
+			g_sx_en_dev = DEVICE_DT_GET(DT_GPIO_CTLR(DT_NODELABEL(lora0), antenna_enable_gpios));
+			g_sx_en_pin = DT_GPIO_PIN(DT_NODELABEL(lora0), antenna_enable_gpios);
+			g_sx_en_flags = DT_GPIO_FLAGS(DT_NODELABEL(lora0), antenna_enable_gpios);
+		} else {
+			g_sx_en_dev = DEVICE_DT_GET(DT_GPIO_CTLR(DT_NODELABEL(lora0), reset_gpios));
+			g_sx_en_pin = DT_GPIO_PIN(DT_NODELABEL(lora0), reset_gpios);
+			g_sx_en_flags = DT_GPIO_FLAGS(DT_NODELABEL(lora0), reset_gpios);
+		}
+	}
+
+	/* Configure control GPIOs as outputs (if present) and drive them to the
+	 * 'off' state used to power down the peripherals. We try to follow DT
+	 * flags polarity where available.
+	 */
+	if (g_gnss_reset_dev && device_is_ready(g_gnss_reset_dev)) {
+		gpio_pin_configure(g_gnss_reset_dev, g_gnss_reset_pin, GPIO_OUTPUT | g_gnss_reset_flags);
+		bool active_low = (g_gnss_reset_flags & GPIO_ACTIVE_LOW) != 0;
+		int val = active_low ? 0 : 1;
+		gpio_pin_set(g_gnss_reset_dev, g_gnss_reset_pin, val);
+		printk("APP: GNSS reset pin configured and driven to %d (active_low=%d)\n", val, active_low);
+	}
+
+	if (g_sx_en_dev && device_is_ready(g_sx_en_dev)) {
+		gpio_pin_configure(g_sx_en_dev, g_sx_en_pin, GPIO_OUTPUT | g_sx_en_flags);
+		int val = 0; /* default off */
+		gpio_pin_set(g_sx_en_dev, g_sx_en_pin, val);
+		bool active_low = (g_sx_en_flags & GPIO_ACTIVE_LOW) != 0;
+		printk("APP: SX1262 control pin configured and driven to %d (active_low=%d)\n", val, active_low);
+	}
+
 #if defined(CONFIG_BT)
 	k_mutex_init(&g_ble_mutex);
 #endif
@@ -421,6 +537,10 @@ int main(void)
 	k_work_init(&g_int_work, int_work_handler);
 	k_work_init_delayable(&g_led_off_work, led_off_handler);
 	k_work_init_delayable(&g_blue_led_off_work, blue_led_off_handler);
+	/* init rapid blink work (used to indicate LoRa TX) */
+	k_work_init_delayable(&g_led_blink_work, led_blink_handler);
+	/* init blink watchdog to force-stop blinking after a timeout */
+	k_work_init_delayable(&g_led_blink_watchdog, led_blink_watchdog_handler);
 
 	/* rearm work for debounce */
 	k_work_init_delayable(&g_int_rearm_work, int_rearm_handler);
@@ -485,11 +605,12 @@ int main(void)
 	}
 
 	/* Configure LIS3DH INT1 (threshold/duration) then put to sleep.
-	 * Increased sensitivity threshold and duration so short/low motions
-	 * won't trigger as often during testing.
+	 * Increase sensitivity slightly by lowering the threshold so smaller
+	 * motions will be detected. Duration remains 1 sample to avoid long
+	 * sustained-motion requirements.
 	 */
-	/* Slightly decrease motion sensitivity by increasing the threshold */
-	int rc = lis3dh_raw_configure_int1(0x40, 0x01); /* threshold=0x40, duration=0x01 */
+	/* Increase motion sensitivity slightly by decreasing the threshold */
+	int rc = lis3dh_raw_configure_int1(0x38, 0x01); /* threshold=0x38, duration=0x01 */
 	if (rc == 0) {
 		printk("APP: lis3dh INT1 configured OK\n");
 	} else {
@@ -558,6 +679,7 @@ int main(void)
 	 * dedicated lora_tx_thread will perform transmissions.
 	 */
 	while (1) {
+		/* Allow the system to idle and enter low-power states when possible. */
 		k_sleep(K_SECONDS(1));
 	}
 }
@@ -609,16 +731,35 @@ static void lora_tx_thread(void *p1, void *p2, void *p3)
 			payload[payload_len++] = req.frame_data[i];
 		}
 		/* append existing data (truncate if necessary) */
-		size_t to_copy = MIN(MAX_DATA_LEN, sizeof(payload) - payload_len);
-		memcpy(&payload[payload_len], data, to_copy);
-		payload_len += to_copy;
+		/* Do not include the legacy application data ("helloworld"). Keep the
+		 * transmitted payload limited to RSSI + addr + optional Eddystone frame.
+		 */
 
-		int ret = lora_send_async(g_lora_dev, payload, payload_len, &async_sig);
+		/* Power up SX1262 before transmission if we control an enable pin */
+	if (g_sx_en_dev && device_is_ready(g_sx_en_dev)) {
+			/* Drive enable high to power up radio */
+			gpio_pin_set(g_sx_en_dev, g_sx_en_pin, 1);
+			k_sleep(K_MSEC(10));
+#if defined(CONFIG_PM_DEVICE)
+			if (g_lora_dev) {
+				pm_device_action_run(g_lora_dev, PM_DEVICE_ACTION_RESUME);
+			}
+#endif
+		}
+
+			/* Start rapid blink to indicate TX in progress */
+			atomic_set(&g_led_blinking, 1);
+			k_work_schedule(&g_led_blink_work, K_NO_WAIT);
+
+			int ret = lora_send_async(g_lora_dev, payload, payload_len, &async_sig);
 		if (ret < 0) {
 			printk("LORA_TX: lora_send_async failed: %d\n", ret);
-			if (device_is_ready(g_led_dev)) {
-				led_set(false);
-			}
+				/* stop blinking and ensure LED off */
+				atomic_set(&g_led_blinking, 0);
+				k_work_cancel_delayable(&g_led_blink_work);
+				if (device_is_ready(g_led_dev)) {
+					led_set(false);
+				}
 			continue;
 		}
 
@@ -642,9 +783,21 @@ static void lora_tx_thread(void *p1, void *p2, void *p3)
 			printk("LORA_TX: send failed/completed with code %d (signaled=%d) token=%u\n",
 				   result, signaled, req.token);
 		}
+		/* Stop rapid blink and ensure LED off when TX completes */
+		atomic_set(&g_led_blinking, 0);
+		k_work_cancel_delayable(&g_led_blink_work);
 		if (device_is_ready(g_led_dev)) {
 			led_set(false);
 		}
+		/* Power down SX1262 after transmission if we control its enable pin */
+#if defined(CONFIG_PM_DEVICE)
+		if (g_sx_en_dev && device_is_ready(g_sx_en_dev)) {
+			if (g_lora_dev) {
+				pm_device_action_run(g_lora_dev, PM_DEVICE_ACTION_SUSPEND);
+			}
+			gpio_pin_set(g_sx_en_dev, g_sx_en_pin, 0);
+		}
+#endif
 		/* Re-arm INT1 after 200 ms so motion detection resumes after TX */
 		k_work_schedule(&g_int_rearm_work, K_MSEC(200));
 	}
@@ -739,12 +892,29 @@ static void ble_scan_thread(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-	/* scan for configured duration (500 ms) */
-	k_sleep(K_MSEC(EDDYSTONE_SCAN_MS));
+		/* scan until a close device is found or until MAX_SCAN_MS elapses
+		 * to avoid lengthy scans. Poll the best-RSSI and stop early if we
+		 * observed an advertiser stronger than the threshold.
+		 */
+		const uint32_t MAX_SCAN_MS = 10000U; /* cap scan at 10 seconds */
+		uint32_t scan_start = k_uptime_get_32();
+		int8_t best = (int8_t)atomic_get(&g_ble_best_rssi);
+		while (true) {
+			if (best >= EDDYSTONE_CLOSE_RSSI) {
+				/* close device found; stop scanning immediately */
+				break;
+			}
+			uint32_t now = k_uptime_get_32();
+			if ((now - scan_start) >= MAX_SCAN_MS) {
+				/* hit the maximum scan duration */
+				break;
+			}
+			/* sleep a short interval to let callbacks update best rssi */
+			k_sleep(K_MSEC(100));
+			best = (int8_t)atomic_get(&g_ble_best_rssi);
+		}
 
 	bt_le_scan_stop();
-
-		int8_t best = (int8_t)atomic_get(&g_ble_best_rssi);
 		if (best == -128) {
 			printk("BLE: no Eddystone advertisers found during scan (token=%u)\n", token);
 			/* No send will occur — ensure LED is turned off so it doesn't stay lit */
@@ -796,6 +966,11 @@ static void ble_scan_thread(void *p1, void *p2, void *p3)
 					int qrc = k_msgq_put(&g_lora_msgq, &req, K_NO_WAIT);
 					if (qrc != 0) {
 						printk("BLE: LoRa msgq full, dropping send request\n");
+					} else {
+						/* Indicate a nearby device was found by lighting the red LED */
+						if (device_is_ready(g_led_dev)) {
+							led_set(true);
+						}
 					}
 					/* LoRa send enqueued; re-arm INT1 after LoRa completes */
 					/* lora_tx_thread will schedule rearm 200ms after TX completes */
